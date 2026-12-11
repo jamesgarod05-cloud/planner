@@ -1,0 +1,1575 @@
+name: Build 1 Percent Better APK (Android 5.0 - 17)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '7.6.4'
+
+      - name: Generate 1% Better Bullet Journal Android APK Project
+        run: |
+          mkdir -p app/src/main/java/com/onepercent/better
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/assets
+
+          # === AUTO-ATTACH USER ICON OR GENERATE LAVENDER JOURNAL ICON ===
+          USER_ICON=""
+          for f in icon.png icon.jpg icon.jpeg icon.webp ICON.png ICON.jpg; do
+            if [ -f "$f" ]; then
+              USER_ICON="$f"
+              break
+            fi
+          done
+
+          if [ -n "$USER_ICON" ]; then
+            if command -v convert >/dev/null 2>&1; then
+              convert "$USER_ICON" -resize 192x192^ -gravity center -extent 192x192 app/src/main/res/drawable/app_icon.png
+            else
+              EXT="${USER_ICON##*.}"
+              EXT_LOW=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
+              if [ "$EXT_LOW" = "jpeg" ]; then EXT_LOW="jpg"; fi
+              cp "$USER_ICON" "app/src/main/res/drawable/app_icon.$EXT_LOW"
+            fi
+          else
+            python3 - << 'PYEOF'
+          import struct, zlib
+          W, H = 192, 192
+          rows = []
+          for y in range(H):
+              row = bytearray([0])
+              for x in range(W):
+                  # Soft lavender background
+                  r, g, b = 155, 126, 222
+                  # Cream notebook page
+                  if 34 <= x <= 158 and 26 <= y <= 166:
+                      r, g, b = 250, 248, 245
+                      # Subtle graph paper lines
+                      if x % 16 == 0 or y % 16 == 0:
+                          r, g, b = 232, 224, 246
+                  # Spiral rings on top
+                  if 20 <= y <= 34 and (x in range(48, 56) or x in range(74, 82) or x in range(100, 108) or x in range(126, 134)):
+                      r, g, b = 92, 76, 138
+                  # Checkmark badge in center
+                  dx, dy = x - 96, y - 102
+                  if dx*dx + dy*dy <= 34*34:
+                      r, g, b = 107, 191, 142
+                      if (-14 <= dx <= -2 and abs(dy - (dx + 12)) <= 4) or (-2 <= dx <= 16 and abs(dy - (-dx + 8)) <= 4):
+                          r, g, b = 255, 255, 255
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+          png = b"\x89PNG\r\n\x1a\n"
+          png += chunk(b"IHDR", struct.pack("!IIBBBBB", W, H, 8, 6, 0, 0, 0))
+          png += chunk(b"IDAT", zlib.compress(raw, 9))
+          png += chunk(b"IEND", b"")
+          with open("app/src/main/res/drawable/app_icon.png", "wb") as out:
+              out.write(png)
+          PYEOF
+          fi
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "OnePercentBetter"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '7.4.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.onepercent.better'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.onepercent.better"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              signingConfigs {
+                  debug {
+                      enableV1Signing true
+                      enableV2Signing true
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.debug
+                      minifyEnabled false
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <application
+                  android:icon="@drawable/app_icon"
+                  android:label="1% Better"
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          # === 1. BUNDLED 100% OFFLINE WEB APP (assets/index.html) ===
+          cat << 'HTMLEOF' > app/src/main/assets/index.html
+          <!DOCTYPE html>
+          <html lang="ru">
+          <head>
+          <meta charset="UTF-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+          <title>1% Better — Bullet Journal</title>
+          <style>
+          :root {
+            --bg: #FAF8F5;
+            --surface: #FFFFFF;
+            --surface2: #F3EFFA;
+            --text: #2D2A38;
+            --muted: #78728A;
+            --border: #E5DFF0;
+            --accent: #9B7EDE;
+            --accent2: #7EB8DA;
+            --accent-soft: #EDE7FA;
+            --done: #6BBF8E;
+            --done-bg: #E6F6EC;
+            --miss: #E27D7D;
+            --miss-bg: #FCEAEA;
+            --rest: #9FA4B4;
+            --rest-bg: #EFF1F6;
+            --grid-line: rgba(155, 126, 222, 0.13);
+            --shadow: 0 4px 18px rgba(45, 42, 56, 0.06);
+            --radius: 16px;
+          }
+          [data-palette="sage"] {
+            --bg: #F6F8F5; --surface2: #ECF3EC; --border: #DCE6DC;
+            --accent: #6E9E7A; --accent2: #8BB8A8; --accent-soft: #E5F1E8;
+            --grid-line: rgba(110, 158, 122, 0.14);
+          }
+          [data-palette="peach"] {
+            --bg: #FCF8F5; --surface2: #FAF0E9; --border: #EFE0D6;
+            --accent: #DE8E73; --accent2: #E6B88A; --accent-soft: #FBECE5;
+            --grid-line: rgba(222, 142, 115, 0.14);
+          }
+          [data-palette="ocean"] {
+            --bg: #F5F9FC; --surface2: #EAF2FA; --border: #D6E4F0;
+            --accent: #6B9ED4; --accent2: #7EC8C8; --accent-soft: #E4EFFA;
+            --grid-line: rgba(107, 158, 212, 0.14);
+          }
+          [data-theme="dark"] {
+            --bg: #17161E; --surface: #211F2B; --surface2: #2A2738;
+            --text: #F2EFFA; --muted: #A19BB5; --border: #363248;
+            --accent-soft: #312B47; --done-bg: #1E3328; --miss-bg: #3B2326; --rest-bg: #2B2D38;
+            --grid-line: rgba(168, 145, 235, 0.10);
+            --shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+          }
+          * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+          body {
+            margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: var(--bg); color: var(--text);
+            min-height: 100vh; padding-bottom: 78px; transition: background-color 0.25s, color 0.25s;
+          }
+          body.grid-paper {
+            background-image: linear-gradient(var(--grid-line) 1px, transparent 1px),
+                              linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+            background-size: 22px 22px;
+          }
+          .app-shell { display: flex; min-height: 100vh; }
+          .sidebar {
+            display: none; width: 230px; background: var(--surface); border-right: 1px solid var(--border);
+            padding: 20px 14px; flex-direction: column; gap: 6px; position: sticky; top: 0; height: 100vh;
+          }
+          .main-content { flex: 1; max-width: 1120px; margin: 0 auto; width: 100%; padding: 14px; }
+          @media (min-width: 860px) {
+            .sidebar { display: flex; }
+            .bottom-nav { display: none !important; }
+            body { padding-bottom: 24px; }
+          }
+          .brand { font-size: 20px; font-weight: 800; letter-spacing: -0.5px; color: var(--accent); margin-bottom: 4px; }
+          .brand-sub { font-size: 11px; color: var(--muted); margin-bottom: 18px; }
+          .nav-btn {
+            display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 12px;
+            border: none; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600;
+            cursor: pointer; text-align: left; width: 100%;
+          }
+          .nav-btn.active { background: var(--accent-soft); color: var(--accent); }
+          .bottom-nav {
+            position: fixed; bottom: 0; left: 0; right: 0; height: 64px; background: var(--surface);
+            border-top: 1px solid var(--border); display: flex; justify-content: space-around; align-items: center;
+            z-index: 40; box-shadow: 0 -4px 16px rgba(0,0,0,0.05);
+          }
+          .bnav-btn {
+            display: flex; flex-direction: column; align-items: center; gap: 2px; border: none;
+            background: transparent; color: var(--muted); font-size: 10px; font-weight: 600; padding: 6px 10px; cursor: pointer;
+          }
+          .bnav-btn .ico { font-size: 19px; line-height: 1.1; }
+          .bnav-btn.active { color: var(--accent); }
+
+          .card {
+            background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+            padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow);
+          }
+          .card-title {
+            display: flex; justify-content: space-between; align-items: center; gap: 8px;
+            font-size: 16px; font-weight: 700; margin: 0 0 12px 0;
+          }
+          .hero-card {
+            display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;
+            background: linear-gradient(135deg, var(--surface) 0%, var(--surface2) 100%);
+          }
+          .month-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+          .month-title { font-size: 20px; font-weight: 800; letter-spacing: -0.3px; }
+          .pill-btn {
+            border: 1px solid var(--border); background: var(--surface); color: var(--text);
+            border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+          }
+          .pill-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+          .pill-btn.danger { background: var(--miss); color: #fff; border-color: var(--miss); }
+          .pill-btn.sm { padding: 5px 9px; font-size: 12px; }
+          .quote-box {
+            font-size: 13px; color: var(--muted); font-style: italic; margin-top: 6px;
+            padding-left: 10px; border-left: 3px solid var(--accent);
+          }
+          .progress-wrap { display: flex; align-items: center; gap: 14px; }
+          .ring-svg { width: 74px; height: 74px; transform: rotate(-90deg); }
+          .ring-bg { fill: none; stroke: var(--border); stroke-width: 7; }
+          .ring-fg { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; transition: stroke-dashoffset 0.4s; }
+          .stat-mini { font-size: 12px; color: var(--muted); }
+          .stat-mini b { font-size: 18px; color: var(--text); display: block; }
+
+          /* Spiral Bullet Journal Divider */
+          .spiral-divider {
+            display: flex; justify-content: space-evenly; align-items: center; height: 26px; margin: 6px 0 14px;
+            overflow: hidden; opacity: 0.72;
+          }
+          .spiral-ring {
+            width: 12px; height: 22px; border: 2.5px solid var(--muted); border-radius: 8px;
+            background: var(--bg); box-shadow: inset 0 2px 3px rgba(0,0,0,0.12);
+          }
+
+          /* Habit Table */
+          .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 12px; }
+          table.habit-tbl { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }
+          .habit-tbl th, .habit-tbl td {
+            border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
+            text-align: center; padding: 0; height: 34px; min-width: 30px;
+          }
+          .habit-tbl th { background: var(--surface2); color: var(--muted); font-weight: 700; font-size: 11px; position: sticky; top: 0; z-index: 2; }
+          .habit-tbl th.today-col { background: var(--accent); color: #fff; }
+          .habit-tbl td.sticky-col, .habit-tbl th.sticky-col {
+            position: sticky; left: 0; z-index: 3; background: var(--surface);
+            text-align: left; min-width: 155px; max-width: 185px; padding: 4px 8px;
+            border-right: 2px solid var(--border);
+          }
+          .habit-tbl th.sticky-col { background: var(--surface2); z-index: 4; }
+          .h-name { display: flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .h-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+          .cell-btn {
+            width: 100%; height: 100%; border: none; background: transparent; cursor: pointer;
+            font-weight: 800; font-size: 13px; display: flex; align-items: center; justify-content: center; color: var(--text);
+          }
+          .cell-done { background: var(--done-bg); color: var(--done); }
+          .cell-miss { background: var(--miss-bg); color: var(--miss); }
+          .cell-rest { background: var(--rest-bg); color: var(--rest); }
+          .cell-future { opacity: 0.42; }
+
+          /* Charts */
+          .chart-box { width: 100%; overflow-x: auto; }
+          .chart-svg { width: 100%; min-width: 520px; height: 190px; display: block; }
+          .chart-hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+          .stats-strip { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+          .stat-chip { background: var(--surface2); border-radius: 10px; padding: 6px 12px; font-size: 12px; }
+          .stat-chip b { color: var(--accent); }
+
+          /* Mood Calendar & Tags */
+          .mood-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-top: 8px; }
+          .mood-day {
+            border-radius: 10px; padding: 6px 2px; text-align: center; font-size: 11px;
+            border: 1px solid var(--border); cursor: pointer; background: var(--surface2);
+          }
+          .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+          .tag-chip {
+            padding: 5px 10px; border-radius: 20px; font-size: 12px; border: 1px solid var(--border);
+            background: var(--surface2); color: var(--text); cursor: pointer;
+          }
+          .tag-chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+          /* Extra Trackers Grid */
+          .modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+          .mod-card { background: var(--surface2); border: 1px solid var(--border); border-radius: 14px; padding: 12px; }
+          .mod-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; margin-bottom: 8px; }
+          .bar-track { height: 8px; background: var(--border); border-radius: 6px; overflow: hidden; margin: 6px 0; }
+          .bar-fill { height: 100%; background: var(--accent); border-radius: 6px; transition: width 0.3s; }
+
+          /* Forms & Inputs */
+          .inp, .sel, .txt {
+            width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border);
+            background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit;
+          }
+          .txt { min-height: 66px; resize: vertical; }
+          .form-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; }
+          .form-label { font-size: 12px; font-weight: 600; color: var(--muted); display: block; margin: 6px 0 4px; }
+
+          /* Year in Pixels */
+          .yip-scroll { overflow-x: auto; }
+          .yip-grid { display: grid; grid-template-columns: 36px repeat(31, 14px); gap: 3px; font-size: 10px; align-items: center; }
+          .yip-cell { width: 14px; height: 14px; border-radius: 3px; background: var(--surface2); }
+
+          /* Modal */
+          .modal-bg {
+            position: fixed; inset: 0; background: rgba(15, 14, 24, 0.55); z-index: 100;
+            display: none; align-items: center; justify-content: center; padding: 14px;
+          }
+          .modal-bg.open { display: flex; }
+          .modal-card {
+            background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+            width: 100%; max-width: 440px; max-height: 88vh; overflow-y: auto; padding: 18px;
+            box-shadow: 0 14px 40px rgba(0,0,0,0.28);
+          }
+          .tab-pane { display: none; }
+          .tab-pane.active { display: block; }
+
+          @media print {
+            .sidebar, .bottom-nav, .no-print { display: none !important; }
+            body { background: #fff !important; color: #000 !important; padding: 0; }
+            .card { box-shadow: none; break-inside: avoid; }
+          }
+          </style>
+          </head>
+          <body class="grid-paper" data-palette="lavender" data-theme="light">
+          <div class="app-shell">
+            <!-- Desktop Sidebar -->
+            <aside class="sidebar">
+              <div class="brand">1% Better</div>
+              <div class="brand-sub">Trying to be 1% better every day</div>
+              <button class="nav-btn active" onclick="switchTab('home')"><span>📓</span><span data-i18n="nav_home">Главная</span></button>
+              <button class="nav-btn" onclick="switchTab('habits')"><span>✅</span><span data-i18n="nav_habits">Привычки</span></button>
+              <button class="nav-btn" onclick="switchTab('journal')"><span>✍️</span><span data-i18n="nav_journal">Дневник</span></button>
+              <button class="nav-btn" onclick="switchTab('stats')"><span>📊</span><span data-i18n="nav_stats">Статистика</span></button>
+              <button class="nav-btn" onclick="switchTab('settings')"><span>⚙️</span><span data-i18n="nav_settings">Настройки</span></button>
+            </aside>
+
+            <main class="main-content">
+              <!-- TAB 1: HOME (BULLET JOURNAL SPREAD) -->
+              <section id="tab-home" class="tab-pane active">
+                <div class="card hero-card">
+                  <div>
+                    <div class="month-bar">
+                      <button class="pill-btn sm no-print" onclick="changeMonth(-1)">◀</button>
+                      <div class="month-title" id="monthTitle"></div>
+                      <button class="pill-btn sm no-print" onclick="changeMonth(1)">▶</button>
+                      <button class="pill-btn sm no-print" onclick="goToday()" data-i18n="today">Сегодня</button>
+                    </div>
+                    <div style="font-size:12px;color:var(--muted);margin-top:4px" id="todayDateText"></div>
+                    <div class="quote-box" id="dailyQuote"></div>
+                  </div>
+                  <div class="progress-wrap">
+                    <div style="position:relative;width:74px;height:74px">
+                      <svg class="ring-svg" viewBox="0 0 80 80">
+                        <circle class="ring-bg" cx="40" cy="40" r="33"/>
+                        <circle class="ring-fg" id="progressRing" cx="40" cy="40" r="33" stroke-dasharray="207.3" stroke-dashoffset="207.3"/>
+                      </svg>
+                      <div id="progressPct" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px">0%</div>
+                    </div>
+                    <div class="stat-mini">
+                      <b id="completedCount">0</b>
+                      <span data-i18n="tasks_done">выполнено задач</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- HABIT TRACKER TABLE -->
+                <div class="card">
+                  <div class="card-title">
+                    <span>📋 <span data-i18n="habit_tracker">Трекер привычек</span></span>
+                    <button class="pill-btn sm primary no-print" onclick="openHabitModal()">+ <span data-i18n="add">Добавить</span></button>
+                  </div>
+                  <div class="table-scroll" id="habitTableWrap"></div>
+                  <div class="chart-hint" data-i18n="habit_hint">Нажми на ячейку: ✓ выполнено → ✗ не выполнено → — отдых → пусто. Можно править прошлые дни.</div>
+                </div>
+
+                <!-- SPIRAL BINDER DIVIDER (LIKE PAPER REFERENCE) -->
+                <div class="spiral-divider" id="spiralDivider"></div>
+
+                <!-- SLEEP TRACKER -->
+                <div class="card">
+                  <div class="card-title">
+                    <span>🌙 <span data-i18n="sleep_tracker">Трекер сна (часы)</span></span>
+                    <button class="pill-btn sm no-print" onclick="openSleepModal(getDefaultDay())">+ <span data-i18n="log_sleep">Отметить сон</span></button>
+                  </div>
+                  <div class="stats-strip" id="sleepStatsStrip"></div>
+                  <div class="chart-box" id="sleepChartBox"></div>
+                  <div class="chart-hint" data-i18n="sleep_hint">Нажми на любой день на графике, чтобы ввести время сна. Переход через полночь считается автоматически.</div>
+                </div>
+
+                <!-- MOOD TRACKER -->
+                <div class="card">
+                  <div class="card-title">
+                    <span>🌈 <span data-i18n="mood_tracker">Трекер настроения</span></span>
+                    <div style="display:flex;gap:6px">
+                      <button class="pill-btn sm no-print" id="moodViewToggle" onclick="toggleMoodView()">📅 Календарь</button>
+                      <button class="pill-btn sm no-print" onclick="openMoodModal(getDefaultDay())">+ <span data-i18n="log_mood">Отметить</span></button>
+                    </div>
+                  </div>
+                  <div id="moodChartWrap"></div>
+                  <div id="moodFreqWrap" style="margin-top:10px"></div>
+                </div>
+
+                <!-- ADDITIONAL TRACKERS -->
+                <div class="card">
+                  <div class="card-title">
+                    <span>✨ <span data-i18n="extra_trackers">Дополнительные трекеры</span></span>
+                    <button class="pill-btn sm no-print" onclick="openCustomTrackerModal()">+ <span data-i18n="custom_tracker">Свой трекер</span></button>
+                  </div>
+                  <div class="modules-grid" id="extraTrackersGrid"></div>
+                </div>
+
+                <!-- MONTHLY GOALS & REVIEW -->
+                <div class="card">
+                  <div class="card-title">
+                    <span>🎯 <span data-i18n="monthly_goals">Цели на месяц</span></span>
+                    <button class="pill-btn sm primary no-print" onclick="openGoalModal()">+ <span data-i18n="add_goal">Цель</span></button>
+                  </div>
+                  <div id="goalsListWrap"></div>
+                  <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border)">
+                    <div style="font-weight:700;font-size:14px;margin-bottom:6px">📝 <span data-i18n="monthly_review">Итоги месяца (Monthly Review)</span></div>
+                    <textarea class="txt" id="monthlyReviewInput" placeholder="Главные выводы и маленькие победы этого месяца..." oninput="saveMonthlyReview()"></textarea>
+                  </div>
+                </div>
+              </section>
+
+              <!-- TAB 2: HABITS MANAGER -->
+              <section id="tab-habits" class="tab-pane">
+                <div class="card">
+                  <div class="card-title">
+                    <span>✅ <span data-i18n="manage_habits">Управление привычками</span></span>
+                    <button class="pill-btn sm primary" onclick="openHabitModal()">+ <span data-i18n="new_habit">Новая привычка</span></button>
+                  </div>
+                  <div id="habitsManagerList"></div>
+                </div>
+                <div class="card">
+                  <div class="card-title"><span>🧩 <span data-i18n="toggle_modules">Включение модулей</span></span></div>
+                  <div id="modulesToggleList" class="tag-row"></div>
+                </div>
+              </section>
+
+              <!-- TAB 3: PERSONAL JOURNAL -->
+              <section id="tab-journal" class="tab-pane">
+                <div class="card">
+                  <div class="card-title">
+                    <span>✍️ <span data-i18n="journal_title">Личный дневник</span></span>
+                    <input type="date" class="inp" id="journalDatePicker" style="width:auto" onchange="loadJournalDay(this.value)">
+                  </div>
+                  <label class="form-label" data-i18n="q_good">Что хорошего произошло сегодня?</label>
+                  <textarea class="txt" id="jGood" oninput="saveJournalDay()"></textarea>
+                  <label class="form-label" data-i18n="q_proud">Чем я сегодня горжусь?</label>
+                  <textarea class="txt" id="jProud" oninput="saveJournalDay()"></textarea>
+                  <label class="form-label" data-i18n="q_hard">Что было сложным?</label>
+                  <textarea class="txt" id="jHard" oninput="saveJournalDay()"></textarea>
+                  <label class="form-label" data-i18n="q_tomorrow">Что я хочу сделать завтра?</label>
+                  <textarea class="txt" id="jTomorrow" oninput="saveJournalDay()"></textarea>
+                  <label class="form-label" data-i18n="q_free">Свободная запись</label>
+                  <textarea class="txt" id="jFree" oninput="saveJournalDay()"></textarea>
+                </div>
+                <div class="card">
+                  <div class="card-title">
+                    <span>🔎 <span data-i18n="journal_archive">Поиск и календарь записей</span></span>
+                  </div>
+                  <input class="inp" id="journalSearch" placeholder="Поиск по дневнику..." oninput="renderJournalList()">
+                  <div id="journalEntriesList" style="margin-top:10px"></div>
+                </div>
+              </section>
+
+              <!-- TAB 4: STATISTICS -->
+              <section id="tab-stats" class="tab-pane">
+                <div class="card">
+                  <div class="card-title"><span>📊 <span data-i18n="stats_overview">Аналитика прогресса</span></span></div>
+                  <div class="stats-strip" id="statsOverviewStrip"></div>
+                  <div id="statsPerHabit"></div>
+                </div>
+                <div class="card">
+                  <div class="card-title"><span>📈 <span data-i18n="month_compare">Сравнение месяцев</span></span></div>
+                  <div id="monthCompareWrap"></div>
+                </div>
+                <div class="card">
+                  <div class="card-title"><span>🟩 Year in Pixels (<span id="yipYearLabel"></span>)</span></div>
+                  <div class="yip-scroll" id="yearInPixelsWrap"></div>
+                </div>
+              </section>
+
+              <!-- TAB 5: SETTINGS & DATA -->
+              <section id="tab-settings" class="tab-pane">
+                <div class="card">
+                  <div class="card-title"><span>🎨 <span data-i18n="appearance">Внешний вид и язык</span></span></div>
+                  <label class="form-label" data-i18n="language">Язык / Language</label>
+                  <div class="form-row">
+                    <button class="pill-btn sm" onclick="setLang('ru')">Русский</button>
+                    <button class="pill-btn sm" onclick="setLang('en')">English</button>
+                  </div>
+                  <label class="form-label" data-i18n="theme_mode">Тема</label>
+                  <div class="form-row">
+                    <button class="pill-btn sm" onclick="setTheme('light')">☀️ Светлая</button>
+                    <button class="pill-btn sm" onclick="setTheme('dark')">🌙 Тёмная</button>
+                    <button class="pill-btn sm" onclick="toggleGridPaper()">📓 Клетка (Вкл/Выкл)</button>
+                  </div>
+                  <label class="form-label" data-i18n="palette">Цветовая палитра</label>
+                  <div class="form-row">
+                    <button class="pill-btn sm" onclick="setPalette('lavender')">💜 Лаванда</button>
+                    <button class="pill-btn sm" onclick="setPalette('sage')">🍵 Шалфей</button>
+                    <button class="pill-btn sm" onclick="setPalette('peach')">🍑 Персик</button>
+                    <button class="pill-btn sm" onclick="setPalette('ocean')">🌊 Голубой</button>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-title"><span>💾 <span data-i18n="data_backup">Данные и экспорт (Офлайн IndexedDB)</span></span></div>
+                  <div style="font-size:12px;color:var(--muted);margin-bottom:10px" id="notifStatusNote"></div>
+                  <div class="form-row">
+                    <button class="pill-btn primary" onclick="exportJSON()">⬇️ Экспорт JSON</button>
+                    <button class="pill-btn" onclick="document.getElementById('importFile').click()">⬆️ Импорт JSON</button>
+                    <input type="file" id="importFile" accept=".json,application/json" style="display:none" onchange="importJSON(event)">
+                    <button class="pill-btn" onclick="exportCSV()">📄 Экспорт CSV</button>
+                    <button class="pill-btn" onclick="window.print()">🖨 Печать отчёта</button>
+                  </div>
+                  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+                    <button class="pill-btn danger" onclick="confirmResetAll()">🗑 Очистить все данные</button>
+                  </div>
+                </div>
+              </section>
+            </main>
+          </div>
+
+          <!-- Mobile Bottom Navigation -->
+          <nav class="bottom-nav">
+            <button class="bnav-btn active" onclick="switchTab('home')"><span class="ico">📓</span><span data-i18n="nav_home">Главная</span></button>
+            <button class="bnav-btn" onclick="switchTab('habits')"><span class="ico">✅</span><span data-i18n="nav_habits">Привычки</span></button>
+            <button class="bnav-btn" onclick="switchTab('journal')"><span class="ico">✍️</span><span data-i18n="nav_journal">Дневник</span></button>
+            <button class="bnav-btn" onclick="switchTab('stats')"><span class="ico">📊</span><span data-i18n="nav_stats">Статистика</span></button>
+            <button class="bnav-btn" onclick="switchTab('settings')"><span class="ico">⚙️</span><span data-i18n="nav_settings">Настройки</span></button>
+          </nav>
+
+          <!-- Universal Modal -->
+          <div class="modal-bg" id="modalBg" onclick="if(event.target===this)closeModal()">
+            <div class="modal-card" id="modalCard"></div>
+          </div>
+
+          <script>
+          // === CONSTANTS & TRANSLATIONS ===
+          const MONTHS_RU = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+          const MONTHS_EN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+          const QUOTES = [
+            'Trying to be 1% better every day.',
+            'Маленькие шаги каждый день создают большие перемены.',
+            'Прогресс важнее идеала — просто отметь сегодняшний шаг.',
+            'Постоянство побеждает интенсивность.',
+            'Каждый день — чистая страница твоего блокнота.'
+          ];
+          const MOOD_LEVELS = [
+            { v: 5, e: '😄', ru: 'Отличное', en: 'Great', c: '#6BBF8E' },
+            { v: 4, e: '😊', ru: 'Хорошее', en: 'Good', c: '#7EB8DA' },
+            { v: 3, e: '😐', ru: 'Нейтральное', en: 'Neutral', c: '#C6B8E8' },
+            { v: 2, e: '😔', ru: 'Плохое', en: 'Low', c: '#E8B87D' },
+            { v: 1, e: '😫', ru: 'Очень плохое', en: 'Tough', c: '#E27D7D' }
+          ];
+          const EMOTION_TAGS = ['Спокойствие','Вдохновение','Фокус','Усталость','Стресс','Тревога','Благодарность','Энергия'];
+          const I18N = {
+            ru: {
+              nav_home:'Главная', nav_habits:'Привычки', nav_journal:'Дневник', nav_stats:'Статистика', nav_settings:'Настройки',
+              today:'Сегодня', tasks_done:'выполнено задач', habit_tracker:'Трекер привычек', add:'Добавить',
+              habit_hint:'Нажми на ячейку: ✓ выполнено → ✗ не выполнено → — отдых → пусто. Можно править прошлые дни.',
+              sleep_tracker:'Трекер сна (часы)', log_sleep:'Отметить сон',
+              sleep_hint:'Нажми на любой день на графике, чтобы ввести время сна. Переход через полночь считается автоматически.',
+              mood_tracker:'Трекер настроения', log_mood:'Отметить', extra_trackers:'Дополнительные трекеры',
+              custom_tracker:'Свой трекер', monthly_goals:'Цели на месяц', add_goal:'Цель',
+              monthly_review:'Итоги месяца (Monthly Review)', manage_habits:'Управление привычками', new_habit:'Новая привычка',
+              toggle_modules:'Включение модулей', journal_title:'Личный дневник', journal_archive:'Поиск и календарь записей',
+              q_good:'Что хорошего произошло сегодня?', q_proud:'Чем я сегодня горжусь?', q_hard:'Что было сложным?',
+              q_tomorrow:'Что я хочу сделать завтра?', q_free:'Свободная запись',
+              stats_overview:'Аналитика прогресса', month_compare:'Сравнение месяцев',
+              appearance:'Внешний вид и язык', language:'Язык / Language', theme_mode:'Тема', palette:'Цветовая палитра',
+              data_backup:'Данные и экспорт (Офлайн IndexedDB)'
+            },
+            en: {
+              nav_home:'Home', nav_habits:'Habits', nav_journal:'Journal', nav_stats:'Stats', nav_settings:'Settings',
+              today:'Today', tasks_done:'tasks completed', habit_tracker:'Habit Tracker', add:'Add',
+              habit_hint:'Tap a cell: ✓ done → ✗ missed → — rest → empty. Past days can always be edited.',
+              sleep_tracker:'Sleep Tracker (Hours)', log_sleep:'Log Sleep',
+              sleep_hint:'Tap any day on the chart to log sleep. Overnight midnight crossover is calculated automatically.',
+              mood_tracker:'Mood Tracker', log_mood:'Log Mood', extra_trackers:'Additional Trackers',
+              custom_tracker:'Custom Tracker', monthly_goals:'Monthly Goals', add_goal:'Goal',
+              monthly_review:'Monthly Review', manage_habits:'Manage Habits', new_habit:'New Habit',
+              toggle_modules:'Toggle Modules', journal_title:'Personal Journal', journal_archive:'Search & Entry Calendar',
+              q_good:'What good happened today?', q_proud:'What am I proud of today?', q_hard:'What was challenging?',
+              q_tomorrow:'What do I want to do tomorrow?', q_free:'Free reflection',
+              stats_overview:'Progress Analytics', month_compare:'Month Comparison',
+              appearance:'Appearance & Language', language:'Language', theme_mode:'Theme', palette:'Color Palette',
+              data_backup:'Data & Export (Offline IndexedDB)'
+            }
+          };
+
+          // === DEFAULT STATE ===
+          function createDefaultState() {
+            return {
+              settings: { lang: 'ru', theme: 'light', palette: 'lavender', gridPaper: true },
+              habits: [
+                { id: 'h1', name: 'Вставать вовремя', icon: '⏰', color: '#9B7EDE', category: 'Режим', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '07:00' },
+                { id: 'h2', name: 'Пить достаточно воды', icon: '💧', color: '#7EB8DA', category: 'Здоровье', type: 'count', target: 8, unit: 'стак.', days: [0,1,2,3,4,5,6], reminder: '' },
+                { id: 'h3', name: 'Читать 20 минут', icon: '📖', color: '#6BBF8E', category: 'Развитие', type: 'duration', target: 20, unit: 'мин', days: [0,1,2,3,4,5,6], reminder: '' },
+                { id: 'h4', name: 'Изучать английский', icon: '🇬🇧', color: '#7C9CE5', category: 'Учёба', type: 'duration', target: 20, unit: 'мин', days: [0,1,2,3,4,5,6], reminder: '' },
+                { id: 'h5', name: 'Работать над дипломом', icon: '🎓', color: '#B58DE0', category: 'Учёба', type: 'duration', target: 60, unit: 'мин', days: [1,2,3,4,5], reminder: '' },
+                { id: 'h6', name: 'Гулять', icon: '🚶', color: '#79C49B', category: 'Здоровье', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '' },
+                { id: 'h7', name: 'Заниматься спортом', icon: '💪', color: '#E28E7D', category: 'Спорт', type: 'check', target: 1, unit: '', days: [1,3,5], reminder: '' },
+                { id: 'h8', name: 'Ухаживать за собой', icon: '✨', color: '#D99BC0', category: 'Забота', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '' },
+                { id: 'h9', name: 'Убирать комнату', icon: '🧹', color: '#9BA8C9', category: 'Быт', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '' },
+                { id: 'h10', name: 'Планировать завтрашний день', icon: '📝', color: '#9B7EDE', category: 'Режим', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '21:30' },
+                { id: 'h11', name: 'Ограничивать экранное время', icon: '📵', color: '#E6B87D', category: 'Фокус', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '' }
+              ],
+              habitLogs: {}, // key: "habitId_YYYY-MM-DD" => { status: 'done'|'miss'|'rest', value: number }
+              sleepLogs: {}, // key: "YYYY-MM-DD" => { bed, wake, hours, quality, note }
+              moodLogs: {},  // key: "YYYY-MM-DD" => { level: 1..5, tags: [], reason, note }
+              modules: [
+                { id: 'water', name: 'Вода', icon: '💧', unit: 'мл', goal: 2000, enabled: true },
+                { id: 'steps', name: 'Шаги', icon: '👟', unit: 'шаг.', goal: 8000, enabled: true },
+                { id: 'study', name: 'Учёба', icon: '📚', unit: 'мин', goal: 90, enabled: true },
+                { id: 'screen', name: 'Экранное время', icon: '📱', unit: 'ч', goal: 3, enabled: false },
+                { id: 'reading', name: 'Чтение', icon: '📖', unit: 'стр.', goal: 20, enabled: false },
+                { id: 'energy', name: 'Энергия', icon: '⚡', unit: '/10', goal: 8, enabled: true },
+                { id: 'expense', name: 'Расходы', icon: '💳', unit: '₸', goal: 5000, enabled: false },
+                { id: 'nutrition', name: 'Питание', icon: '🥗', unit: 'ккал', goal: 1800, enabled: true }
+              ],
+              moduleLogs: {}, // key: "modId_YYYY-MM-DD" => number
+              journal: {},    // key: "YYYY-MM-DD" => { good, proud, hard, tomorrow, free }
+              goals: {},      // key: "YYYY-MM" => [{ id, title, deadline, tasks: [{text, done}] }]
+              reviews: {}     // key: "YYYY-MM" => string
+            };
+          }
+
+          let state = createDefaultState();
+          const now = new Date();
+          let viewYear = now.getFullYear();
+          let viewMonth = now.getMonth();
+          let moodCalendarMode = false;
+
+          // === INDEXEDDB PERSISTENCE ===
+          const DB_NAME = 'one_percent_better_db';
+          const STORE_NAME = 'app_state';
+          function openDB() {
+            return new Promise((resolve, reject) => {
+              const req = indexedDB.open(DB_NAME, 1);
+              req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
+              };
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+          }
+          async function loadState() {
+            try {
+              const db = await openDB();
+              const tx = db.transaction(STORE_NAME, 'readonly');
+              const req = tx.objectStore(STORE_NAME).get('main');
+              const data = await new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+              if (data && data.habits) { state = Object.assign(createDefaultState(), data); return; }
+            } catch (e) {}
+            try {
+              const ls = localStorage.getItem('one_percent_better_backup');
+              if (ls) state = Object.assign(createDefaultState(), JSON.parse(ls));
+            } catch (e) {}
+          }
+          async function saveState() {
+            try { localStorage.setItem('one_percent_better_backup', JSON.stringify(state)); } catch (e) {}
+            try {
+              const db = await openDB();
+              const tx = db.transaction(STORE_NAME, 'readwrite');
+              tx.objectStore(STORE_NAME).put(state, 'main');
+            } catch (e) {}
+          }
+
+          // === DATE HELPERS ===
+          function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
+          function pad(n) { return String(n).padStart(2, '0'); }
+          function dateKey(y, m, d) { return `${y}-${pad(m + 1)}-${pad(d)}`; }
+          function monthKey(y, m) { return `${y}-${pad(m + 1)}`; }
+          function todayKey() { const t = new Date(); return dateKey(t.getFullYear(), t.getMonth(), t.getDate()); }
+          function isFutureDate(y, m, d) {
+            const t = new Date(); t.setHours(0,0,0,0);
+            return new Date(y, m, d) > t;
+          }
+          function getDefaultDay() {
+            const t = new Date();
+            return (t.getFullYear() === viewYear && t.getMonth() === viewMonth) ? t.getDate() : 1;
+          }
+
+          // === NAVIGATION & THEME ===
+          function switchTab(id) {
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+            document.getElementById('tab-' + id).classList.add('active');
+            const idxMap = { home: 0, habits: 1, journal: 2, stats: 3, settings: 4 };
+            document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idxMap[id]));
+            document.querySelectorAll('.bnav-btn').forEach((b, i) => b.classList.toggle('active', i === idxMap[id]));
+            if (id === 'home') renderHome();
+            if (id === 'habits') renderHabitsManager();
+            if (id === 'journal') { renderJournalList(); }
+            if (id === 'stats') renderStats();
+            if (id === 'settings') updateNotifNote();
+          }
+          function applyAppearance() {
+            document.body.dataset.theme = state.settings.theme;
+            document.body.dataset.palette = state.settings.palette;
+            document.body.classList.toggle('grid-paper', !!state.settings.gridPaper);
+            const dict = I18N[state.settings.lang] || I18N.ru;
+            document.querySelectorAll('[data-i18n]').forEach(el => {
+              const k = el.getAttribute('data-i18n');
+              if (dict[k]) el.textContent = dict[k];
+            });
+          }
+          function setLang(l) { state.settings.lang = l; saveState(); applyAppearance(); renderHome(); }
+          function setTheme(t) { state.settings.theme = t; saveState(); applyAppearance(); }
+          function setPalette(p) { state.settings.palette = p; saveState(); applyAppearance(); }
+          function toggleGridPaper() { state.settings.gridPaper = !state.settings.gridPaper; saveState(); applyAppearance(); }
+          function changeMonth(delta) {
+            viewMonth += delta;
+            if (viewMonth < 0) { viewMonth = 11; viewYear--; }
+            if (viewMonth > 11) { viewMonth = 0; viewYear++; }
+            renderHome();
+          }
+          function goToday() { const t = new Date(); viewYear = t.getFullYear(); viewMonth = t.getMonth(); renderHome(); }
+
+          // === COMPLETION CALCULATION (STRICTLY PER SPEC) ===
+          function calcMonthStats(y, m) {
+            const days = daysInMonth(y, m);
+            let scheduled = 0, done = 0, unlogged = 0;
+            for (let d = 1; d <= days; d++) {
+              if (isFutureDate(y, m, d)) continue;
+              const dow = new Date(y, m, d).getDay();
+              const dk = dateKey(y, m, d);
+              for (const h of state.habits) {
+                if (h.days && !h.days.includes(dow)) continue;
+                const rec = state.habitLogs[h.id + '_' + dk];
+                if (rec && rec.status === 'rest') continue; // Exclude planned rest!
+                scheduled++;
+                if (rec && rec.status === 'done') done++;
+                else if (!rec) unlogged++;
+              }
+            }
+            const pct = scheduled > 0 ? Math.round((done / scheduled) * 100) : 0;
+            return { scheduled, done, unlogged, pct };
+          }
+
+          // === RENDER HOME ===
+          function renderHome() {
+            const mNames = state.settings.lang === 'en' ? MONTHS_EN : MONTHS_RU;
+            document.getElementById('monthTitle').textContent = `${mNames[viewMonth]} ${viewYear}`;
+            const t = new Date();
+            document.getElementById('todayDateText').textContent = t.toLocaleDateString(state.settings.lang === 'en' ? 'en-US' : 'ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+            document.getElementById('dailyQuote').textContent = QUOTES[t.getDate() % QUOTES.length];
+
+            const st = calcMonthStats(viewYear, viewMonth);
+            document.getElementById('progressPct').textContent = st.pct + '%';
+            document.getElementById('completedCount').textContent = st.done;
+            const circ = 207.3;
+            document.getElementById('progressRing').style.strokeDashoffset = circ - (circ * st.pct / 100);
+
+            // Spiral divider
+            const sp = document.getElementById('spiralDivider');
+            if (!sp.children.length) {
+              let sHtml = '';
+              for (let i = 0; i < 18; i++) sHtml += '<div class="spiral-ring"></div>';
+              sp.innerHTML = sHtml;
+            }
+
+            renderHabitTable();
+            renderSleepSection();
+            renderMoodSection();
+            renderExtraTrackers();
+            renderGoalsSection();
+            document.getElementById('monthlyReviewInput').value = state.reviews[monthKey(viewYear, viewMonth)] || '';
+          }
+
+          function renderHabitTable() {
+            const days = daysInMonth(viewYear, viewMonth);
+            const tk = todayKey();
+            let html = '<table class="habit-tbl"><thead><tr><th class="sticky-col">DAILY TASKS</th>';
+            for (let d = 1; d <= days; d++) {
+              const isT = dateKey(viewYear, viewMonth, d) === tk;
+              html += `<th class="${isT ? 'today-col' : ''}">${d}</th>`;
+            }
+            html += '</tr></thead><tbody>';
+            for (const h of state.habits) {
+              html += `<tr><td class="sticky-col"><div class="h-name"><span class="h-dot" style="background:${h.color}"></span><span>${h.icon}</span><span>${esc(h.name)}</span></div></td>`;
+              for (let d = 1; d <= days; d++) {
+                const dk = dateKey(viewYear, viewMonth, d);
+                const rec = state.habitLogs[h.id + '_' + dk];
+                const fut = isFutureDate(viewYear, viewMonth, d);
+                let cls = fut ? 'cell-future' : '';
+                let sym = '';
+                if (rec) {
+                  if (rec.status === 'done') { cls += ' cell-done'; sym = (h.type !== 'check' && rec.value) ? rec.value : '✓'; }
+                  else if (rec.status === 'miss') { cls += ' cell-miss'; sym = '✗'; }
+                  else if (rec.status === 'rest') { cls += ' cell-rest'; sym = '—'; }
+                }
+                html += `<td class="${cls}"><button class="cell-btn" onclick="tapHabitCell('${h.id}','${dk}')">${sym}</button></td>`;
+              }
+              html += '</tr>';
+            }
+            html += '</tbody></table>';
+            document.getElementById('habitTableWrap').innerHTML = html;
+          }
+
+          function tapHabitCell(hid, dk) {
+            const h = state.habits.find(x => x.id === hid);
+            const key = hid + '_' + dk;
+            const cur = state.habitLogs[key];
+            if (h && h.type !== 'check' && (!cur || cur.status === 'done')) {
+              // Allow quick quantitative input or cycling
+              openQuantModal(h, dk, cur);
+              return;
+            }
+            if (!cur) state.habitLogs[key] = { status: 'done', value: h ? h.target : 1 };
+            else if (cur.status === 'done') state.habitLogs[key] = { status: 'miss', value: 0 };
+            else if (cur.status === 'miss') state.habitLogs[key] = { status: 'rest', value: 0 };
+            else delete state.habitLogs[key];
+            saveState();
+            renderHome();
+          }
+
+          function openQuantModal(h, dk, cur) {
+            const val = cur && cur.value ? cur.value : h.target;
+            openModal(`
+              <div class="card-title"><span>${h.icon} ${esc(h.name)} (${dk})</span></div>
+              <label class="form-label">Значение (цель: ${h.target} ${esc(h.unit)})</label>
+              <input type="number" step="any" class="inp" id="qVal" value="${val}">
+              <div class="form-row" style="margin-top:12px">
+                <button class="pill-btn primary" onclick="setHabitLog('${h.id}','${dk}','done',Number(document.getElementById('qVal').value))">✓ Выполнено</button>
+                <button class="pill-btn" onclick="setHabitLog('${h.id}','${dk}','miss',0)">✗ Пропуск</button>
+                <button class="pill-btn" onclick="setHabitLog('${h.id}','${dk}','rest',0)">— Отдых</button>
+                <button class="pill-btn" onclick="setHabitLog('${h.id}','${dk}','clear',0)">Очистить</button>
+              </div>
+            `);
+          }
+          function setHabitLog(hid, dk, status, val) {
+            const key = hid + '_' + dk;
+            if (status === 'clear') delete state.habitLogs[key];
+            else state.habitLogs[key] = { status, value: val };
+            saveState(); closeModal(); renderHome();
+          }
+
+          // === SLEEP TRACKER ===
+          function calcHoursBetween(bed, wake) {
+            if (!bed || !wake) return null;
+            const [bh, bm] = bed.split(':').map(Number);
+            const [wh, wm] = wake.split(':').map(Number);
+            let diff = (wh * 60 + wm) - (bh * 60 + bm);
+            if (diff <= 0) diff += 24 * 60;
+            return Math.round((diff / 60) * 10) / 10;
+          }
+          function renderSleepSection() {
+            const days = daysInMonth(viewYear, viewMonth);
+            const vals = [];
+            for (let d = 1; d <= days; d++) {
+              const r = state.sleepLogs[dateKey(viewYear, viewMonth, d)];
+              if (r && r.hours > 0) vals.push({ d, h: r.hours });
+            }
+            const avg = vals.length ? (vals.reduce((a, b) => a + b.h, 0) / vals.length).toFixed(1) : '—';
+            const min = vals.length ? Math.min(...vals.map(x => x.h)).toFixed(1) : '—';
+            const max = vals.length ? Math.max(...vals.map(x => x.h)).toFixed(1) : '—';
+            document.getElementById('sleepStatsStrip').innerHTML =
+              `<div class="stat-chip">Средний: <b>${avg} ч</b></div><div class="stat-chip">Мин: <b>${min} ч</b></div><div class="stat-chip">Макс: <b>${max} ч</b></div>`;
+
+            const W = 680, H = 190, padL = 34, padR = 14, padT = 16, padB = 26;
+            const cw = W - padL - padR, ch = H - padT - padB;
+            let svg = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}">`;
+            for (let hr = 0; hr <= 12; hr += 2) {
+              const y = padT + ch - (hr / 12) * ch;
+              svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3,3"/>`;
+              svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${hr}</text>`;
+            }
+            let pts = [];
+            for (let d = 1; d <= days; d++) {
+              const x = padL + ((d - 1) / Math.max(1, days - 1)) * cw;
+              const r = state.sleepLogs[dateKey(viewYear, viewMonth, d)];
+              if (d === 1 || d % 3 === 0 || d === days) {
+                svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--muted)">${d}</text>`;
+              }
+              // Invisible clickable day column!
+              svg += `<rect x="${x - 9}" y="${padT}" width="18" height="${ch}" fill="transparent" style="cursor:pointer" onclick="openSleepModal(${d})"/>`;
+              if (r && r.hours > 0) {
+                const y = padT + ch - (Math.min(12, r.hours) / 12) * ch;
+                pts.push(`${x},${y}`);
+              }
+            }
+            if (pts.length > 1) svg += `<polyline fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" points="${pts.join(' ')}"/>`;
+            for (let d = 1; d <= days; d++) {
+              const r = state.sleepLogs[dateKey(viewYear, viewMonth, d)];
+              if (r && r.hours > 0) {
+                const x = padL + ((d - 1) / Math.max(1, days - 1)) * cw;
+                const y = padT + ch - (Math.min(12, r.hours) / 12) * ch;
+                svg += `<circle cx="${x}" cy="${y}" r="4.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" style="cursor:pointer" onclick="openSleepModal(${d})"/>`;
+              }
+            }
+            svg += '</svg>';
+            document.getElementById('sleepChartBox').innerHTML = svg;
+          }
+          function openSleepModal(day) {
+            const dk = dateKey(viewYear, viewMonth, day);
+            const r = state.sleepLogs[dk] || { bed: '23:00', wake: '07:00', hours: 8, quality: 4, note: '' };
+            openModal(`
+              <div class="card-title"><span>🌙 Сон — ${dk}</span></div>
+              <div class="form-row">
+                <div style="flex:1"><label class="form-label">Отбой</label><input type="time" class="inp" id="sBed" value="${r.bed || ''}" onchange="autoCalcSleep()"></div>
+                <div style="flex:1"><label class="form-label">Подъём</label><input type="time" class="inp" id="sWake" value="${r.wake || ''}" onchange="autoCalcSleep()"></div>
+              </div>
+              <label class="form-label">Часов сна (вручную или авто)</label>
+              <input type="number" step="0.1" min="0" max="24" class="inp" id="sHours" value="${r.hours || 0}">
+              <label class="form-label">Качество сна (1–5)</label>
+              <input type="range" min="1" max="5" id="sQual" value="${r.quality || 4}" style="width:100%">
+              <label class="form-label">Комментарий</label>
+              <input class="inp" id="sNote" value="${esc(r.note || '')}" placeholder="Как спалось?">
+              <div class="form-row" style="margin-top:12px">
+                <button class="pill-btn primary" onclick="saveSleep('${dk}')">Сохранить</button>
+                <button class="pill-btn" onclick="deleteSleep('${dk}')">Удалить</button>
+              </div>
+            `);
+          }
+          function autoCalcSleep() {
+            const h = calcHoursBetween(document.getElementById('sBed').value, document.getElementById('sWake').value);
+            if (h !== null) document.getElementById('sHours').value = h;
+          }
+          function saveSleep(dk) {
+            state.sleepLogs[dk] = {
+              bed: document.getElementById('sBed').value,
+              wake: document.getElementById('sWake').value,
+              hours: Number(document.getElementById('sHours').value) || 0,
+              quality: Number(document.getElementById('sQual').value) || 3,
+              note: document.getElementById('sNote').value
+            };
+            saveState(); closeModal(); renderHome();
+          }
+          function deleteSleep(dk) { delete state.sleepLogs[dk]; saveState(); closeModal(); renderHome(); }
+
+          // === MOOD TRACKER ===
+          function toggleMoodView() {
+            moodCalendarMode = !moodCalendarMode;
+            document.getElementById('moodViewToggle').textContent = moodCalendarMode ? '📈 График' : '📅 Календарь';
+            renderMoodSection();
+          }
+          function renderMoodSection() {
+            const days = daysInMonth(viewYear, viewMonth);
+            const wrap = document.getElementById('moodChartWrap');
+            if (moodCalendarMode) {
+              let html = '<div class="mood-grid">';
+              for (let d = 1; d <= days; d++) {
+                const r = state.moodLogs[dateKey(viewYear, viewMonth, d)];
+                const ml = r ? MOOD_LEVELS.find(x => x.v === r.level) : null;
+                html += `<div class="mood-day" style="${ml ? 'background:' + ml.c + '33;border-color:' + ml.c : ''}" onclick="openMoodModal(${d})"><div>${d}</div><div style="font-size:16px">${ml ? ml.e : '·'}</div></div>`;
+              }
+              html += '</div>';
+              wrap.innerHTML = html;
+            } else {
+              const W = 680, H = 190, padL = 38, padR = 14, padT = 16, padB = 26;
+              const cw = W - padL - padR, ch = H - padT - padB;
+              let svg = `<div class="chart-box"><svg class="chart-svg" viewBox="0 0 ${W} ${H}">`;
+              for (const ml of MOOD_LEVELS) {
+                const y = padT + ch - ((ml.v - 1) / 4) * ch;
+                svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3,3"/>`;
+                svg += `<text x="${padL - 8}" y="${y + 5}" text-anchor="end" font-size="14">${ml.e}</text>`;
+              }
+              let pts = [];
+              for (let d = 1; d <= days; d++) {
+                const x = padL + ((d - 1) / Math.max(1, days - 1)) * cw;
+                if (d === 1 || d % 3 === 0 || d === days) svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--muted)">${d}</text>`;
+                svg += `<rect x="${x - 9}" y="${padT}" width="18" height="${ch}" fill="transparent" style="cursor:pointer" onclick="openMoodModal(${d})"/>`;
+                const r = state.moodLogs[dateKey(viewYear, viewMonth, d)];
+                if (r && r.level) pts.push(`${x},${padT + ch - ((r.level - 1) / 4) * ch}`);
+              }
+              if (pts.length > 1) svg += `<polyline fill="none" stroke="var(--accent2)" stroke-width="2.6" stroke-linejoin="round" points="${pts.join(' ')}"/>`;
+              for (let d = 1; d <= days; d++) {
+                const r = state.moodLogs[dateKey(viewYear, viewMonth, d)];
+                if (r && r.level) {
+                  const ml = MOOD_LEVELS.find(x => x.v === r.level);
+                  const x = padL + ((d - 1) / Math.max(1, days - 1)) * cw;
+                  const y = padT + ch - ((r.level - 1) / 4) * ch;
+                  svg += `<circle cx="${x}" cy="${y}" r="5" fill="${ml ? ml.c : 'var(--accent2)'}" stroke="var(--surface)" stroke-width="2" style="cursor:pointer" onclick="openMoodModal(${d})"/>`;
+                }
+              }
+              svg += '</svg></div>';
+              wrap.innerHTML = svg;
+            }
+
+            // Emotion tag frequency
+            const freq = {};
+            for (let d = 1; d <= days; d++) {
+              const r = state.moodLogs[dateKey(viewYear, viewMonth, d)];
+              if (r && r.tags) r.tags.forEach(t => freq[t] = (freq[t] || 0) + 1);
+            }
+            const fKeys = Object.keys(freq);
+            document.getElementById('moodFreqWrap').innerHTML = fKeys.length
+              ? '<div class="tag-row">' + fKeys.map(k => `<span class="tag-chip">${esc(k)}: <b>${freq[k]}</b></span>`).join('') + '</div>'
+              : '<div class="chart-hint">Нажми на день, чтобы отметить настроение и эмоции.</div>';
+          }
+
+          let tempMoodLevel = 4, tempMoodTags = [];
+          function openMoodModal(day) {
+            const dk = dateKey(viewYear, viewMonth, day);
+            const r = state.moodLogs[dk] || { level: 4, tags: [], reason: '', note: '' };
+            tempMoodLevel = r.level || 4;
+            tempMoodTags = [...(r.tags || [])];
+            openModal(`
+              <div class="card-title"><span>🌈 Настроение — ${dk}</span></div>
+              <div class="form-row" id="moodPickRow" style="justify-content:space-between">
+                ${MOOD_LEVELS.map(m => `<button class="pill-btn ${m.v === tempMoodLevel ? 'primary' : ''}" onclick="pickMoodLvl(${m.v},this)">${m.e}<div style="font-size:10px">${m.ru}</div></button>`).join('')}
+              </div>
+              <label class="form-label">Эмоции (можно несколько)</label>
+              <div class="tag-row">
+                ${EMOTION_TAGS.map(t => `<button class="tag-chip ${tempMoodTags.includes(t) ? 'active' : ''}" onclick="toggleMoodTag('${t}',this)">${t}</button>`).join('')}
+              </div>
+              <label class="form-label">Причина</label>
+              <input class="inp" id="mReason" value="${esc(r.reason || '')}" placeholder="Что повлияло на настроение?">
+              <label class="form-label">Комментарий</label>
+              <input class="inp" id="mNote" value="${esc(r.note || '')}" placeholder="Заметка...">
+              <div class="form-row" style="margin-top:12px">
+                <button class="pill-btn primary" onclick="saveMood('${dk}')">Сохранить</button>
+                <button class="pill-btn" onclick="deleteMood('${dk}')">Удалить</button>
+              </div>
+            `);
+          }
+          function pickMoodLvl(v, btn) {
+            tempMoodLevel = v;
+            document.querySelectorAll('#moodPickRow button').forEach(b => b.classList.remove('primary'));
+            btn.classList.add('primary');
+          }
+          function toggleMoodTag(t, btn) {
+            const idx = tempMoodTags.indexOf(t);
+            if (idx >= 0) { tempMoodTags.splice(idx, 1); btn.classList.remove('active'); }
+            else { tempMoodTags.push(t); btn.classList.add('active'); }
+          }
+          function saveMood(dk) {
+            state.moodLogs[dk] = { level: tempMoodLevel, tags: tempMoodTags, reason: document.getElementById('mReason').value, note: document.getElementById('mNote').value };
+            saveState(); closeModal(); renderHome();
+          }
+          function deleteMood(dk) { delete state.moodLogs[dk]; saveState(); closeModal(); renderHome(); }
+
+          // === EXTRA TRACKERS ===
+          function renderExtraTrackers() {
+            const dk = todayKey();
+            const active = state.modules.filter(m => m.enabled);
+            let html = '';
+            for (const m of active) {
+              const val = state.moduleLogs[m.id + '_' + dk] || 0;
+              const pct = Math.min(100, Math.round((val / Math.max(1, m.goal)) * 100));
+              html += `
+                <div class="mod-card">
+                  <div class="mod-head"><span>${m.icon} ${esc(m.name)}</span><span style="color:var(--accent)">${val} / ${m.goal} ${esc(m.unit)}</span></div>
+                  <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+                  <div class="form-row" style="margin-top:8px;margin-bottom:0">
+                    <input type="number" step="any" class="inp" id="modInp_${m.id}" value="${val}" style="flex:1;padding:6px 8px">
+                    <button class="pill-btn sm primary" onclick="saveModVal('${m.id}')">OK</button>
+                  </div>
+                </div>`;
+            }
+            document.getElementById('extraTrackersGrid').innerHTML = html || '<div class="chart-hint">Включи модули во вкладке «Привычки».</div>';
+          }
+          function saveModVal(mid) {
+            const v = Number(document.getElementById('modInp_' + mid).value) || 0;
+            state.moduleLogs[mid + '_' + todayKey()] = v;
+            saveState(); renderExtraTrackers();
+          }
+          function openCustomTrackerModal() {
+            openModal(`
+              <div class="card-title"><span>✨ Новый трекер</span></div>
+              <label class="form-label">Название</label><input class="inp" id="ctName" placeholder="Например: Медитация">
+              <label class="form-label">Иконка</label><input class="inp" id="ctIcon" value="🧘">
+              <div class="form-row">
+                <div style="flex:1"><label class="form-label">Цель</label><input type="number" class="inp" id="ctGoal" value="15"></div>
+                <div style="flex:1"><label class="form-label">Единица</label><input class="inp" id="ctUnit" value="мин"></div>
+              </div>
+              <button class="pill-btn primary" style="margin-top:10px" onclick="createCustomTracker()">Создать</button>
+            `);
+          }
+          function createCustomTracker() {
+            const name = document.getElementById('ctName').value.trim();
+            if (!name) return;
+            state.modules.push({
+              id: 'c_' + Date.now(), name, icon: document.getElementById('ctIcon').value || '⭐',
+              goal: Number(document.getElementById('ctGoal').value) || 10,
+              unit: document.getElementById('ctUnit').value || '', enabled: true
+            });
+            saveState(); closeModal(); renderHome();
+          }
+
+          // === MONTHLY GOALS & REVIEW ===
+          function renderGoalsSection() {
+            const mk = monthKey(viewYear, viewMonth);
+            const list = state.goals[mk] || [];
+            let html = '';
+            for (const g of list) {
+              const tot = g.tasks.length;
+              const dn = g.tasks.filter(t => t.done).length;
+              const pct = tot ? Math.round((dn / tot) * 100) : 0;
+              html += `<div class="mod-card" style="margin-bottom:8px">
+                <div class="mod-head"><span>🎯 ${esc(g.title)} <small style="color:var(--muted)">${g.deadline || ''}</small></span><span>${pct}% <button class="pill-btn sm" onclick="deleteGoal('${g.id}')">✕</button></span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+                ${g.tasks.map((t, idx) => `<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0;cursor:pointer"><input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleGoalTask('${g.id}',${idx})"><span style="${t.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(t.text)}</span></label>`).join('')}
+              </div>`;
+            }
+            document.getElementById('goalsListWrap').innerHTML = html || '<div class="chart-hint">Добавь цели на этот месяц и разбей их на шаги.</div>';
+          }
+          function openGoalModal() {
+            openModal(`
+              <div class="card-title"><span>🎯 Новая цель на месяц</span></div>
+              <label class="form-label">Название цели</label><input class="inp" id="gTitle" placeholder="Например: Сдать РК2 на отлично">
+              <label class="form-label">Срок</label><input type="date" class="inp" id="gDead">
+              <label class="form-label">Подзадачи (каждая с новой строки)</label>
+              <textarea class="txt" id="gTasks" placeholder="Шаг 1\nШаг 2\nШаг 3"></textarea>
+              <button class="pill-btn primary" style="margin-top:10px" onclick="saveNewGoal()">Создать цель</button>
+            `);
+          }
+          function saveNewGoal() {
+            const title = document.getElementById('gTitle').value.trim();
+            if (!title) return;
+            const mk = monthKey(viewYear, viewMonth);
+            if (!state.goals[mk]) state.goals[mk] = [];
+            const tasks = document.getElementById('gTasks').value.split('\n').map(s => s.trim()).filter(Boolean).map(text => ({ text, done: false }));
+            state.goals[mk].push({ id: 'g_' + Date.now(), title, deadline: document.getElementById('gDead').value, tasks });
+            saveState(); closeModal(); renderGoalsSection();
+          }
+          function toggleGoalTask(gid, idx) {
+            const g = (state.goals[monthKey(viewYear, viewMonth)] || []).find(x => x.id === gid);
+            if (g && g.tasks[idx]) { g.tasks[idx].done = !g.tasks[idx].done; saveState(); renderGoalsSection(); }
+          }
+          function deleteGoal(gid) {
+            const mk = monthKey(viewYear, viewMonth);
+            state.goals[mk] = (state.goals[mk] || []).filter(x => x.id !== gid);
+            saveState(); renderGoalsSection();
+          }
+          function saveMonthlyReview() {
+            state.reviews[monthKey(viewYear, viewMonth)] = document.getElementById('monthlyReviewInput').value;
+            saveState();
+          }
+
+          // === HABITS MANAGER ===
+          function renderHabitsManager() {
+            let html = '';
+            state.habits.forEach((h, i) => {
+              html += `<div class="mod-card" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <div><b>${h.icon} ${esc(h.name)}</b> <span style="font-size:11px;color:var(--muted)">(${esc(h.category)} • ${h.type}${h.reminder ? ' • 🔔 ' + h.reminder : ''})</span></div>
+                <div style="display:flex;gap:5px">
+                  <button class="pill-btn sm" onclick="moveHabit(${i},-1)">↑</button>
+                  <button class="pill-btn sm" onclick="moveHabit(${i},1)">↓</button>
+                  <button class="pill-btn sm" onclick="openHabitModal('${h.id}')">✎</button>
+                  <button class="pill-btn sm danger" onclick="deleteHabit('${h.id}')">🗑</button>
+                </div>
+              </div>`;
+            });
+            document.getElementById('habitsManagerList').innerHTML = html;
+            document.getElementById('modulesToggleList').innerHTML = state.modules.map(m =>
+              `<button class="tag-chip ${m.enabled ? 'active' : ''}" onclick="toggleModule('${m.id}')">${m.icon} ${esc(m.name)}</button>`
+            ).join('');
+          }
+          function toggleModule(id) {
+            const m = state.modules.find(x => x.id === id);
+            if (m) { m.enabled = !m.enabled; saveState(); renderHabitsManager(); }
+          }
+          function moveHabit(i, dir) {
+            const j = i + dir;
+            if (j < 0 || j >= state.habits.length) return;
+            [state.habits[i], state.habits[j]] = [state.habits[j], state.habits[i]];
+            saveState(); renderHabitsManager();
+          }
+          function deleteHabit(id) {
+            if (!confirm('Удалить эту привычку?')) return;
+            state.habits = state.habits.filter(h => h.id !== id);
+            saveState(); renderHabitsManager();
+          }
+          function openHabitModal(editId) {
+            const h = editId ? state.habits.find(x => x.id === editId) : { id: '', name: '', icon: '🌱', color: '#9B7EDE', category: 'Общее', type: 'check', target: 1, unit: '', days: [0,1,2,3,4,5,6], reminder: '' };
+            openModal(`
+              <div class="card-title"><span>${editId ? 'Редактировать' : 'Новая привычка'}</span></div>
+              <label class="form-label">Название</label><input class="inp" id="hmName" value="${esc(h.name)}">
+              <div class="form-row">
+                <div style="flex:1"><label class="form-label">Иконка</label><input class="inp" id="hmIcon" value="${esc(h.icon)}"></div>
+                <div style="flex:1"><label class="form-label">Цвет</label><input type="color" class="inp" id="hmColor" value="${h.color}" style="height:38px;padding:2px"></div>
+                <div style="flex:1"><label class="form-label">Категория</label><input class="inp" id="hmCat" value="${esc(h.category)}"></div>
+              </div>
+              <div class="form-row">
+                <div style="flex:1"><label class="form-label">Тип</label>
+                  <select class="sel" id="hmType">
+                    <option value="check" ${h.type==='check'?'selected':''}>Выполнено / Нет</option>
+                    <option value="count" ${h.type==='count'?'selected':''}>Количество</option>
+                    <option value="duration" ${h.type==='duration'?'selected':''}>Длительность</option>
+                  </select>
+                </div>
+                <div style="flex:1"><label class="form-label">Цель</label><input type="number" class="inp" id="hmTarget" value="${h.target}"></div>
+                <div style="flex:1"><label class="form-label">Ед. изм.</label><input class="inp" id="hmUnit" value="${esc(h.unit)}"></div>
+              </div>
+              <label class="form-label">Напоминание (время)</label><input type="time" class="inp" id="hmRem" value="${h.reminder || ''}">
+              <button class="pill-btn primary" style="margin-top:12px" onclick="saveHabitModal('${h.id}')">Сохранить</button>
+            `);
+          }
+          function saveHabitModal(editId) {
+            const name = document.getElementById('hmName').value.trim();
+            if (!name) return;
+            const obj = {
+              id: editId || ('h_' + Date.now()), name,
+              icon: document.getElementById('hmIcon').value || '🌱',
+              color: document.getElementById('hmColor').value || '#9B7EDE',
+              category: document.getElementById('hmCat').value || 'Общее',
+              type: document.getElementById('hmType').value,
+              target: Number(document.getElementById('hmTarget').value) || 1,
+              unit: document.getElementById('hmUnit').value || '',
+              days: [0,1,2,3,4,5,6],
+              reminder: document.getElementById('hmRem').value || ''
+            };
+            if (editId) {
+              const idx = state.habits.findIndex(x => x.id === editId);
+              if (idx >= 0) state.habits[idx] = obj;
+            } else state.habits.push(obj);
+            saveState(); closeModal(); renderHome(); renderHabitsManager();
+          }
+
+          // === JOURNAL ===
+          function loadJournalDay(dk) {
+            document.getElementById('journalDatePicker').value = dk;
+            const j = state.journal[dk] || {};
+            document.getElementById('jGood').value = j.good || '';
+            document.getElementById('jProud').value = j.proud || '';
+            document.getElementById('jHard').value = j.hard || '';
+            document.getElementById('jTomorrow').value = j.tomorrow || '';
+            document.getElementById('jFree').value = j.free || '';
+          }
+          function saveJournalDay() {
+            const dk = document.getElementById('journalDatePicker').value || todayKey();
+            state.journal[dk] = {
+              good: document.getElementById('jGood').value, proud: document.getElementById('jProud').value,
+              hard: document.getElementById('jHard').value, tomorrow: document.getElementById('jTomorrow').value,
+              free: document.getElementById('jFree').value
+            };
+            saveState(); renderJournalList();
+          }
+          function renderJournalList() {
+            const q = (document.getElementById('journalSearch').value || '').toLowerCase();
+            const keys = Object.keys(state.journal).sort().reverse().filter(k => {
+              const j = state.journal[k];
+              const all = [j.good, j.proud, j.hard, j.tomorrow, j.free].join(' ').toLowerCase();
+              return all.trim().length > 0 && (!q || all.includes(q) || k.includes(q));
+            });
+            document.getElementById('journalEntriesList').innerHTML = keys.map(k => {
+              const j = state.journal[k];
+              const preview = (j.good || j.proud || j.free || '').slice(0, 90);
+              return `<div class="mod-card" style="margin-bottom:6px;cursor:pointer" onclick="loadJournalDay('${k}')"><b>📅 ${k}</b><div style="font-size:12px;color:var(--muted)">${esc(preview)}</div></div>`;
+            }).join('') || '<div class="chart-hint">Записей пока нет — начни с сегодняшнего дня!</div>';
+          }
+
+          // === STATISTICS & YEAR IN PIXELS ===
+          function renderStats() {
+            const st = calcMonthStats(viewYear, viewMonth);
+            const sleepVals = Object.values(state.sleepLogs).filter(x => x.hours > 0).map(x => x.hours);
+            const avgSleep = sleepVals.length ? (sleepVals.reduce((a,b)=>a+b,0)/sleepVals.length).toFixed(1) : '—';
+            document.getElementById('statsOverviewStrip').innerHTML =
+              `<div class="stat-chip">За месяц: <b>${st.pct}%</b></div>` +
+              `<div class="stat-chip">Выполнено: <b>${st.done} / ${st.scheduled}</b></div>` +
+              `<div class="stat-chip">Без записи: <b>${st.unlogged}</b></div>` +
+              `<div class="stat-chip">Средний сон: <b>${avgSleep} ч</b></div>`;
+
+            // Per habit progress & streaks
+            const days = daysInMonth(viewYear, viewMonth);
+            let bestH = null, bestPct = -1;
+            let phHtml = '';
+            for (const h of state.habits) {
+              let sch = 0, dn = 0, curStreak = 0, maxStreak = 0;
+              for (let d = 1; d <= days; d++) {
+                if (isFutureDate(viewYear, viewMonth, d)) continue;
+                const rec = state.habitLogs[h.id + '_' + dateKey(viewYear, viewMonth, d)];
+                if (rec && rec.status === 'rest') continue;
+                sch++;
+                if (rec && rec.status === 'done') { dn++; curStreak++; if (curStreak > maxStreak) maxStreak = curStreak; }
+                else curStreak = 0;
+              }
+              const p = sch ? Math.round((dn / sch) * 100) : 0;
+              if (p > bestPct) { bestPct = p; bestH = h; }
+              phHtml += `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:12px"><span>${h.icon} ${esc(h.name)}</span><span><b>${p}%</b> (серия: ${maxStreak})</span></div><div class="bar-track"><div class="bar-fill" style="width:${p}%;background:${h.color}"></div></div></div>`;
+            }
+            document.getElementById('statsPerHabit').innerHTML = (bestH ? `<div class="stat-chip" style="margin-bottom:10px">⭐ Самая регулярная: <b>${bestH.icon} ${esc(bestH.name)} (${bestPct}%)</b></div>` : '') + phHtml;
+
+            // Month comparison (last 4 months)
+            let mcHtml = '<div class="stats-strip">';
+            for (let i = 3; i >= 0; i--) {
+              let mm = viewMonth - i, yy = viewYear;
+              if (mm < 0) { mm += 12; yy--; }
+              const ms = calcMonthStats(yy, mm);
+              mcHtml += `<div class="stat-chip">${MONTHS_RU[mm].slice(0,3)} ${yy}: <b>${ms.pct}%</b></div>`;
+            }
+            mcHtml += '</div>';
+            document.getElementById('monthCompareWrap').innerHTML = mcHtml;
+
+            // Year in Pixels
+            document.getElementById('yipYearLabel').textContent = viewYear;
+            let yip = '<div class="yip-grid"><div></div>';
+            for (let d = 1; d <= 31; d++) yip += `<div style="text-align:center;color:var(--muted)">${d}</div>`;
+            for (let m = 0; m < 12; m++) {
+              yip += `<div style="color:var(--muted)">${MONTHS_RU[m].slice(0,3)}</div>`;
+              const dim = daysInMonth(viewYear, m);
+              for (let d = 1; d <= 31; d++) {
+                if (d > dim) { yip += '<div></div>'; continue; }
+                const r = state.moodLogs[dateKey(viewYear, m, d)];
+                const ml = r ? MOOD_LEVELS.find(x => x.v === r.level) : null;
+                yip += `<div class="yip-cell" title="${dateKey(viewYear,m,d)}" style="${ml ? 'background:' + ml.c : ''}"></div>`;
+              }
+            }
+            yip += '</div>';
+            document.getElementById('yearInPixelsWrap').innerHTML = yip;
+          }
+
+          // === EXPORT / IMPORT / RESET (ANDROID BRIDGE + WEB FALLBACK) ===
+          function triggerDownload(filename, content, mime) {
+            if (window.AndroidBridge && window.AndroidBridge.saveFile) {
+              window.AndroidBridge.saveFile(filename, content, mime);
+              return;
+            }
+            const blob = new Blob([content], { type: mime });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+          }
+          function exportJSON() {
+            triggerDownload(`1percent_backup_${todayKey()}.json`, JSON.stringify(state, null, 2), 'application/json');
+          }
+          function importJSON(ev) {
+            const file = ev.target.files[0]; if (!file) return;
+            const r = new FileReader();
+            r.onload = () => {
+              try {
+                const data = JSON.parse(r.result);
+                if (!data.habits) throw new Error('Invalid format');
+                state = Object.assign(createDefaultState(), data);
+                saveState(); applyAppearance(); renderHome();
+                alert('Резервная копия успешно восстановлена!');
+              } catch (e) { alert('Ошибка чтения JSON файла.'); }
+            };
+            r.readAsText(file);
+          }
+          function exportCSV() {
+            let csv = 'Date,Habit,Status,Value\n';
+            for (const [k, v] of Object.entries(state.habitLogs)) {
+              const [hid, dk] = k.split('_');
+              const h = state.habits.find(x => x.id === hid);
+              csv += `${dk},"${h ? h.name : hid}",${v.status},${v.value || ''}\n`;
+            }
+            triggerDownload(`1percent_stats_${todayKey()}.csv`, csv, 'text/csv');
+          }
+          function confirmResetAll() {
+            if (!confirm('Точно удалить все записи и вернуть стандартные привычки?')) return;
+            state = createDefaultState(); saveState(); applyAppearance(); renderHome();
+          }
+          function updateNotifNote() {
+            const el = document.getElementById('notifStatusNote');
+            if (window.AndroidBridge) {
+              el.textContent = '📱 Приложение работает офлайн на устройстве. Системные push-напоминания в этой офлайн-сборке недоступны — время напоминаний сохраняется как заметка в списке привычек.';
+            } else {
+              el.textContent = '🌐 Офлайн-хранилище IndexedDB активно. Все данные остаются только на вашем устройстве.';
+            }
+          }
+
+          // === MODAL & UTILS ===
+          function openModal(html) { document.getElementById('modalCard').innerHTML = html; document.getElementById('modalBg').classList.add('open'); }
+          function closeModal() { document.getElementById('modalBg').classList.remove('open'); }
+          function esc(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+          // === INIT ===
+          (async function init() {
+            await loadState();
+            applyAppearance();
+            loadJournalDay(todayKey());
+            renderHome();
+          })();
+          </script>
+          </body>
+          </html>
+          HTMLEOF
+
+          # === 2. MAINACTIVITY.JAVA (WEBVIEW SHELL + OFFLINE EXPORT BRIDGE + FILE PICKER) ===
+          cat << 'EOF' > app/src/main/java/com/onepercent/better/MainActivity.java
+          package com.onepercent.better;
+
+          import android.app.Activity;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+              private static final int FILE_CHOOSER_REQ = 202;
+              private WebView webView;
+              private ValueCallback<Uri[]> filePathCallback;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  webView = new WebView(this);
+                  WebSettings ws = webView.getSettings();
+                  ws.setJavaScriptEnabled(true);
+                  ws.setDomStorageEnabled(true);
+                  ws.setDatabaseEnabled(true);
+                  ws.setAllowFileAccess(true);
+                  ws.setAllowContentAccess(true);
+
+                  webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                          if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                          filePathCallback = cb;
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("*/*");
+                          startActivityForResult(Intent.createChooser(intent, "Выбери JSON файл"), FILE_CHOOSER_REQ);
+                          return true;
+                      }
+                  });
+
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              protected void onActivityResult(int reqCode, int resCode, Intent data) {
+                  super.onActivityResult(reqCode, resCode, data);
+                  if (reqCode == FILE_CHOOSER_REQ && filePathCallback != null) {
+                      Uri[] results = (resCode == RESULT_OK && data != null && data.getData() != null)
+                              ? new Uri[]{data.getData()} : null;
+                      filePathCallback.onReceiveValue(results);
+                      filePathCallback = null;
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) webView.goBack();
+                  else super.onBackPressed();
+              }
+
+              private class AndroidBridge {
+                  @JavascriptInterface
+                  public void saveFile(final String fileName, final String content, final String mime) {
+                      runOnUiThread(new Runnable() {
+                          @Override public void run() {
+                              String savedPath = saveToDownloads(fileName, content, mime);
+                              Toast.makeText(MainActivity.this, savedPath, Toast.LENGTH_LONG).show();
+                          }
+                      });
+                  }
+              }
+
+              private String saveToDownloads(String fileName, String content, String mime) {
+                  try {
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          ContentResolver cr = getContentResolver();
+                          ContentValues cv = new ContentValues();
+                          cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                          cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                          cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OnePercentBetter");
+                          Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                          if (uri != null) {
+                              OutputStream os = cr.openOutputStream(uri);
+                              if (os != null) {
+                                  os.write(content.getBytes(StandardCharsets.UTF_8));
+                                  os.close();
+                              }
+                              return "Сохранено: Downloads/OnePercentBetter/" + fileName;
+                          }
+                      } else {
+                          File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                          File dir = new File(dl, "OnePercentBetter");
+                          if (dir.exists() || dir.mkdirs()) {
+                              FileOutputStream fos = new FileOutputStream(new File(dir, fileName));
+                              fos.write(content.getBytes(StandardCharsets.UTF_8));
+                              fos.close();
+                              return "Сохранено: " + dir.getAbsolutePath() + "/" + fileName;
+                          }
+                      }
+                  } catch (Exception e) {
+                      return "Ошибка сохранения: " + e.getMessage();
+                  }
+                  return "Не удалось сохранить файл";
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnePercentBetter-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
